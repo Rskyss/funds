@@ -56,6 +56,7 @@ import { encryptSecret, decryptSecret, maskSecret } from "./lib/crypto.mjs";
 import { publicConfig, supabaseAdmin } from "./lib/supabase.mjs";
 import { verifyToken } from "./lib/auth.mjs";
 import { HttpError, clientIp, isLoopbackDirect, resolvePublicPath, safeEqual, isUuid } from "./lib/http.mjs";
+import { validHoldings } from "./lib/holdings.mjs";
 import { isFresh } from "./lib/dataSchedule.mjs";
 import { summarizeDataQuality, formatMissingLine } from "./lib/dataQuality.mjs";
 import { signInWithEmailPassword, translateAuthError } from "./lib/authSignIn.mjs";
@@ -371,7 +372,6 @@ function rememberFundsSnapshot(funds) {
 async function getFundsSnapshot() {
   if (fundsListSnapshot?.length) return fundsListSnapshot;
   const funds = await getAllFunds();
-  if (funds.length) applyPercentileScores(funds);
   rememberFundsSnapshot(funds);
   return funds;
 }
@@ -383,17 +383,16 @@ async function loadOrRefresh(refresh) {
     const snapshot = await runRefreshOnce();
     const withAi = await attachAiSummaries(snapshot.funds);
     rememberFundsSnapshot(withAi);
-    const merged = mergeShareClassCards(withAi);
+    const merged = mergeShareClassCards(withAi, { fullShares: true });
     const lastUpdated = await getLastUpdatedAt();
     const { fetchedAt, fetchedAtText } = formatDataUpdateDisplay(lastUpdated);
     return { ...snapshot, funds: merged, total: merged.length, fetchedAt, fetchedAtText };
   }
   const funds = await getAllFunds();
   if (funds.length) {
-    applyPercentileScores(funds);
     const [withAi, lastUpdated] = await Promise.all([attachAiSummaries(funds), getLastUpdatedAt()]);
     rememberFundsSnapshot(withAi);
-    const merged = mergeShareClassCards(withAi);
+    const merged = mergeShareClassCards(withAi, { fullShares: true });
     const { fetchedAt, fetchedAtText } = formatDataUpdateDisplay(lastUpdated);
     return {
       fetchedAt,
@@ -405,10 +404,29 @@ async function loadOrRefresh(refresh) {
   const snapshot = await runRefreshOnce();
   const withAi = await attachAiSummaries(snapshot.funds);
   rememberFundsSnapshot(withAi);
-  const merged = mergeShareClassCards(withAi);
+  const merged = mergeShareClassCards(withAi, { fullShares: true });
   const lastUpdated = await getLastUpdatedAt();
   const { fetchedAt, fetchedAtText } = formatDataUpdateDisplay(lastUpdated);
   return { ...snapshot, funds: merged, total: merged.length, fetchedAt, fetchedAtText };
+}
+
+const pendingHoldings = new Map();
+
+function refreshHoldings(code, previousAllocation) {
+  if (!pendingHoldings.has(code)) {
+    const task = Promise.all([
+      fetchFundHoldings(code),
+      fetchAssetAllocation(code).catch(() => previousAllocation),
+    ]).then(async ([holdingsResult, assetAllocation]) => {
+      await saveFundHoldingsCache(code, holdingsResult, assetAllocation);
+      return { holdingsResult, assetAllocation };
+    }).catch((err) => {
+      console.warn(`[detail] 持仓刷新失败 ${code}: ${err.message}`);
+      return null;
+    }).finally(() => pendingHoldings.delete(code));
+    pendingHoldings.set(code, task);
+  }
+  return pendingHoldings.get(code);
 }
 
 async function loadFundDetailWithHistory(code, allFundsCache) {
@@ -457,28 +475,21 @@ async function loadFundDetailWithHistory(code, allFundsCache) {
       .catch(() => {});
   }
 
-  // 持仓/资产配置：缓存 30 天有效；有缓存先秒回，过期则后台重抓再落库（之前抓过一次就永远用缓存，季报换季也不更新）
-  let holdingsResult;
-  let assetAllocation;
-  const hasHoldingsCache = Boolean(detailRow?.holdings_fetched_at);
-  if (hasHoldingsCache) {
-    holdingsResult = Array.isArray(detailRow.holdings_json)
-      ? { holdings: detailRow.holdings_json, reportDate: detailRow.holdings_report_date || null }
-      : { holdings: [], reportDate: null };
-    assetAllocation = Array.isArray(detailRow.asset_allocation_json) ? detailRow.asset_allocation_json : [];
-  } else {
-    holdingsResult = { holdings: [], reportDate: null };
-    assetAllocation = [];
-  }
-  if (!isFresh(detailRow?.holdings_fetched_at, HOLDINGS_TTL_MS)) {
-    Promise.all([
-      fetchFundHoldings(code),
-      fetchAssetAllocation(code).catch(() => []),
-    ])
-      .then(([fetched, fetchedAlloc]) => {
-        saveFundHoldingsCache(code, fetched, fetchedAlloc || []).catch(() => {});
-      })
-      .catch(() => {});
+  // 旧版可能把几季持仓合并在一起。无效缓存即使未到期也不展示，首次访问即尝试修复。
+  const cached = detailRow?.holdings_json;
+  const corrupt = cached != null && (!validHoldings(cached) || (cached.length && !detailRow.holdings_report_date));
+  const hasHoldingsCache = !!detailRow?.holdings_fetched_at && !corrupt;
+  let holdingsResult = {
+    holdings: hasHoldingsCache ? cached || [] : [],
+    reportDate: hasHoldingsCache ? detailRow.holdings_report_date : null,
+  };
+  let assetAllocation = Array.isArray(detailRow?.asset_allocation_json) ? detailRow.asset_allocation_json : [];
+  if (corrupt || !isFresh(detailRow?.holdings_fetched_at, HOLDINGS_TTL_MS)) {
+    const pending = refreshHoldings(code, assetAllocation);
+    if (corrupt) {
+      const repaired = await pending;
+      if (repaired) ({ holdingsResult, assetAllocation } = repaired);
+    }
   }
 
   let managers = [];
@@ -532,8 +543,8 @@ async function loadFundDetailWithHistory(code, allFundsCache) {
     holdings: holdingsResult.holdings,
     holdingsReportDate: holdingsResult.reportDate,
     assetAllocation,
-    holdingsFromCache: Boolean(detailRow?.holdings_fetched_at),
-    holdingsFetchedAt: detailRow?.holdings_fetched_at || null,
+    holdingsFromCache: hasHoldingsCache,
+    holdingsFetchedAt: hasHoldingsCache ? detailRow.holdings_fetched_at : null,
     buyFees,
     redeemFees,
     operatingFees,

@@ -1,4 +1,4 @@
-const DETAIL_CACHE_PREFIX = "qdii-detail-v2-";
+const DETAIL_CACHE_PREFIX = "qdii-detail-v3-";
 const DETAIL_CACHE_TTL_MS = 24 * 3600 * 1000;
 
 export function readDetailCache(code) {

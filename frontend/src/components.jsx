@@ -4,6 +4,7 @@ import {
   QUICK_CHIPS,
 } from "./data.js";
 import { getToken, getSession, authedFetch, handleUnauthorized } from "./auth.js";
+import { beijingDate, purchaseLabel, purchaseMode, redeemLabel } from "./fundDisplay.js";
 import { api } from "./api.js";
 import { readDetailCache, writeDetailCache } from "./detailCache.js";
 import { track } from "./track.js";
@@ -234,14 +235,10 @@ const FundCard = React.memo(function FundCard({ fund, idx, isFav, onFav, onOpen,
   const trend = fund.return1y >= 0 ? "up" : "down";
 
   const riskClass = fund.risk === "高" ? "tag--risk-high" : "tag--risk-mid";
-  const statusInfo = ({
-    open:     { cls: "tag--status-open",  text: "可申购" },
-    limit:    { cls: "tag--status-limit", text: formatPurchaseLimitLabel(fund.limitYuan) },
-    stop:     { cls: "tag--status-stop",  text: "暂停申购" },
-    exchange: { cls: "tag--status-limit", text: "场内交易" },
-    closed:   { cls: "tag--status-stop",  text: "封闭期" },
-  })[fund.status] || { cls: "tag--status-open", text: "可申购" };
-
+  const statusInfo = {
+    cls: statusClass(fund.status),
+    text: purchaseLabel(fund.status, fund.limitYuan),
+  };
 
   const isNew = !!fund.isNew;
 
@@ -333,7 +330,7 @@ const FundCard = React.memo(function FundCard({ fund, idx, isFav, onFav, onOpen,
       <div className="fcard__quote">
         <span className="fcard__quote-mark fcard__quote-mark--open" aria-hidden="true">"</span>
         <p className="fcard__quote-text">
-          {fund.aiSummary ? cleanAiSummary(fund.aiSummary) : "AI 点评生成中…"}
+          {cleanAiSummary(fund.aiSummary) || "暂无 AI 点评"}
         </p>
         <span className="fcard__quote-mark fcard__quote-mark--close" aria-hidden="true">"</span>
       </div>
@@ -371,7 +368,8 @@ function adaptDetail(api, fund) {
     top10,
     top10Concentration,
     allocation,
-    holdingsDate: api.holdingsReportDate || (allocRaw[0] && allocRaw[0].date) || "—",
+    holdingsDate: api.holdingsReportDate || "—",
+    historicalHoldings: !!api.holdingsReportDate && Date.now() - Date.parse(api.holdingsReportDate) > 180 * 86400000,
     pro: {
       // 缺数据用 null 表达，交给展示层显示「暂无」；不能用 0 顶替，0 会被当成真实数值
       aumDate: fund.aumDate || "—",
@@ -384,7 +382,8 @@ function adaptDetail(api, fund) {
     trading: {
       purchaseStatus: fund.status,
       purchaseLimit: fund.limitYuan,
-      statusDate: (fund.statusFetchedAt || "").slice(0, 10) || "—",
+      redeemStatus: fund.redeemStatus,
+      statusDate: beijingDate(fund.statusFetchedAt),
       managementFee: (api.operatingFees && api.operatingFees.management) || "—",
       feesLoaded: true,
       buyFees: (api.buyFees || []).map((r) => ({ amount: r.amount, original: r.original, discount: r.discount || r.original })),
@@ -448,7 +447,7 @@ function buildPreviewDetail(fund) {
     .split(/[、,，]/)
     .map((name) => ({ id: null, name: name.trim() }))
     .filter((m) => m.name);
-  const status = fund.status || "open";
+
   return {
     navHist,
     top10: [],
@@ -464,9 +463,10 @@ function buildPreviewDetail(fund) {
       navDate: fund.date || "—",
     },
     trading: {
-      purchaseStatus: status,
+      purchaseStatus: fund.status,
       purchaseLimit: fund.limitYuan,
-      statusDate: (fund.statusFetchedAt || "").slice(0, 10) || "—",
+      redeemStatus: fund.redeemStatus,
+      statusDate: beijingDate(fund.statusFetchedAt),
       managementFee: "—",
       feesLoaded: false,
       buyFees: [],
@@ -679,6 +679,9 @@ function FundDrawer({ fund, onClose, isFav, onFav, chatOpen, onOpenFund, onOpenC
           <div className="drawer__head-row">
             <h2 className="drawer__title">{renderFund.name}</h2>
             <div className="drawer__head-actions">
+              <button type="button" className="drawer__close" aria-label="关闭基金详情" onClick={requestClose}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M6 18L18 6"/></svg>
+              </button>
               <button className={`icon-btn ${isFav ? "is-fav" : ""}`} onClick={onFav} title={isFav ? "取消自选" : "加入自选"}>
                 <svg width="14" height="14" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.6" fill={isFav ? "currentColor" : "none"}><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
               </button>
@@ -796,7 +799,7 @@ function FundDrawer({ fund, onClose, isFav, onFav, chatOpen, onOpenFund, onOpenC
                     <span className="ai-summary__tag">AI 点评</span>
                     {(() => {
                       const at = d.aiDetailAt || d.aiSummaryAt;
-                      return at ? <span className="ai-summary__date mono">生成于 {String(at).slice(0, 10)}</span> : null;
+                      return at ? <span className="ai-summary__date mono">生成于 {beijingDate(at)}</span> : null;
                     })()}
                     {isLong && (
                       <button
@@ -838,20 +841,18 @@ function FundDrawer({ fund, onClose, isFav, onFav, chatOpen, onOpenFund, onOpenC
             <div className="trade-strip">
               <div className="trade-strip__cell">
                 <span>申购状态</span>
-                <strong className={d.trading.purchaseStatus === "open" ? "" : ["limit", "exchange"].includes(d.trading.purchaseStatus) ? "warn" : "stop"}>
-                  {d.trading.purchaseStatus === "open" ? "开放申购"
-                    : d.trading.purchaseStatus === "limit" ? formatPurchaseLimitLabel(d.trading.purchaseLimit)
-                    : d.trading.purchaseStatus === "exchange" ? "场内交易（券商账户买卖）"
-                    : d.trading.purchaseStatus === "closed" ? "封闭期"
-                    : "暂停申购"}
+                <strong className={d.trading.purchaseStatus === "open" ? "" : ["limit", "exchange", "subscribe"].includes(d.trading.purchaseStatus) ? "warn" : "stop"}>
+                  {purchaseLabel(d.trading.purchaseStatus, d.trading.purchaseLimit, true)}
                 </strong>
               </div>
               <div className="trade-strip__cell">
                 <span>赎回状态</span>
-                <strong>开放赎回</strong>
+                <strong className={["暂停", "封闭"].includes(d.trading.redeemStatus) ? "stop" : ""}>
+                  {redeemLabel(d.trading.redeemStatus)}
+                </strong>
               </div>
               <div className="trade-strip__cell">
-                <span>状态截止</span>
+                <span>状态更新</span>
                 <strong className="mono muted">{d.trading.statusDate}</strong>
               </div>
             </div>
@@ -936,7 +937,7 @@ function FundDrawer({ fund, onClose, isFav, onFav, chatOpen, onOpenFund, onOpenC
           <section className="dsection">
             <div className="dsection__head">
               <h3 className="dsection__h">前 10 大重仓股</h3>
-              <span className="dsection__meta mono">截止 {d.holdingsDate}</span>
+              <span className="dsection__meta mono">{d.historicalHoldings ? "历史披露" : "截止"} {d.holdingsDate}</span>
             </div>
             <div className={`holdings-slot${d.top10.length === 0 && !dRefreshing ? " holdings-slot--empty" : ""}`}>
               {d.top10.length > 0 ? (
@@ -952,7 +953,7 @@ function FundDrawer({ fund, onClose, isFav, onFav, chatOpen, onOpenFund, onOpenC
                       </li>
                     ))}
                   </ul>
-                  <p className="dsection__note">前 10 大集中度 <strong className="mono">{d.top10Concentration.toFixed(2)}%</strong> · 单只股票波动会显著影响净值</p>
+                  <p className="dsection__note">前 10 大集中度 <strong className="mono">{d.top10Concentration.toFixed(2)}%</strong>{d.historicalHoldings ? " · 历史披露，不能代表当前持仓" : ""}</p>
                 </>
               ) : dRefreshing ? (
                 <ul className="holdings-list">
@@ -1408,29 +1409,19 @@ function parseSse(text, offset, onEvent) {
   }
 }
 
-function fmtLimitYuan(yuan) {
-  if (yuan == null) return "大额";
-  return yuan >= 10000 ? `${yuan / 10000}万` : `${yuan}元`;
+function statusClass(mode) {
+  if (mode === "open") return "tag--status-open";
+  if (["limit", "exchange", "subscribe"].includes(mode)) return "tag--status-limit";
+  return mode === "unknown" ? "tag--status-unknown" : "tag--status-stop";
 }
 
-/** 申购限购文案：无具体金额时显示「大额限购」（东财「限大额」等口径） */
-function formatPurchaseLimitLabel(yuan) {
-  if (yuan == null || !Number.isFinite(Number(yuan))) return "大额限购";
-  return `限购 ${fmtLimitYuan(yuan)}/日`;
-}
-
-// 真实卡片字段 → EmbedFundCard 展示字段（沿用旧版申购状态口径）
 function normalizeCard(c) {
-  const status =
-    c.purchaseStatus === "限购" ? "limit" :
-    c.purchaseStatus === "暂停" ? "stop" :
-    c.purchaseStatus === "场内交易" ? "exchange" :
-    c.purchaseStatus === "封闭" ? "closed" : "open";
+  const status = purchaseMode(c.purchaseStatus);
   return {
     code: c.code,
     name: c.name,
     status,
-    limitText: status === "limit" ? formatPurchaseLimitLabel(c.purchaseLimitYuan) : status === "stop" ? "暂停申购" : status === "exchange" ? "场内交易" : status === "closed" ? "封闭期" : "可申购",
+    limitText: purchaseLabel(status, c.purchaseLimitYuan),
     tags: [c.region, c.theme, c.role].filter(Boolean),
     return3m: c.return3m ?? 0,
     return1y: c.return1y ?? 0,
@@ -1996,11 +1987,11 @@ function AIBubble({ msg, onOpenFund, openFundCode }) {
 }
 
 function EmbedFundCard({ f, onOpen, isOpen }) {
-  const statusCls = f.status === "open" ? "tag--status-open" : ["limit", "exchange"].includes(f.status) ? "tag--status-limit" : "tag--status-stop";
+  const statusCls = statusClass(f.status);
   return (
     <div className={`ai-fcard${isOpen ? " ai-fcard--active" : ""}`} onClick={onOpen}>
       <div className="ai-fcard__head">
-        <span className={`tag ${statusCls}`}>{f.status === "open" ? "可申购" : f.limitText || "暂停"}</span>
+        <span className={`tag ${statusCls}`}>{f.limitText}</span>
         <span className="ai-fcard__code mono">{f.code}</span>
       </div>
       <div className="ai-fcard__title">{f.name}</div>

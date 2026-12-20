@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 项目概览
 
-QDII 基金罗盘：本地运行的 QDII 基金查询/筛选/对比/AI 点评/聊天 Agent 的 Web 应用。当前版本 **1.8.0**（1.6 引入 BYOK 用户自带百炼 Key；1.7 筛选多选/同类内评分；1.7.1 安全加固与工程补全；1.7.3 线上体检修复：东财接口连通、无数据不评分、持仓 30 天缓存、数据库瞬时错误重试、数据完整性告警；1.7.4 净值停更基金标注与沉底、无日期净值当缺失；1.8.0 详情页「去哪里买」购买引导）：
+QDII 基金罗盘：本地运行的 QDII 基金查询/筛选/对比/AI 点评/聊天 Agent 的 Web 应用。当前版本 **1.8.1**（1.6 引入 BYOK 用户自带百炼 Key；1.7 筛选多选/同类内评分；1.7.1 安全加固与工程补全；1.7.3 线上体检修复：东财接口连通、无数据不评分、持仓 30 天缓存、数据库瞬时错误重试、数据完整性告警；1.7.4 净值停更基金标注与沉底、无日期净值当缺失；1.8.0 详情页「去哪里买」购买引导；1.8.1 持仓按单期解析、申赎状态与北京时间、折叠份额搜索、纳指100分类、手机详情与短评补缺）：
 
 - 前端：Vite + React 18，源码在 `frontend/`，`npm run build` 产出到 `public/`
 - 后端：Node 原生 HTTP 服务（`server.mjs`），无框架
@@ -71,6 +71,7 @@ npm run auth:reset-password              # 重置某用户密码（reset-user-pa
 - `AGENT_RATE_LIMIT` / `FETCH_TIMEOUT_MS` / `DASHSCOPE_TIMEOUT_MS` / `DASHSCOPE_STREAM_TIMEOUT_MS` — 聊天限流与出站超时，有默认值
 - `NET_AUTOSELECT_ATTEMPT_TIMEOUT_MS`（默认 1500）— Node 多 IP "快速切换"每个地址的等待；生产服务器到东财 `fundmobapi` 往返 400ms+，用 Node 默认 250ms 会永远连不上（1.7.3 修复）。`HOLDINGS_TTL_DAYS`（默认 30）— 详情页持仓/资产配置缓存有效期
 - `TAVILY_API_KEY` — 留空则事件类问题降级
+- `AI_REFRESH_LIMIT` — 定时刷新成功后补缺的短评数上限，默认 10，设 0 关闭。使用平台密钥，可能产生模型费用。
 - `DATA_UPDATE_TIME` — 首页「更新时间」展示对齐的定时批次（默认 `07:00` Asia/Shanghai）
 - `ADMIN_PASSWORD` — 后台管理（`/api/admin/*` + 前端 `Admin.jsx`）登录口令；未配置则后台接口返回 503
 

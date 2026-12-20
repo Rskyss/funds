@@ -52,7 +52,7 @@ async function main() {
   const [funds, existing] = await Promise.all([getAllFunds(), getAllAiSummaries()]);
   console.log(`基金总数：${funds.length} · 已有点评：${existing.size}`);
 
-  let targets = FORCE ? funds : funds.filter((f) => !existing.has(f.code));
+  let targets = FORCE ? funds : funds.filter((f) => !existing.get(f.code)?.summary?.trim());
   if (LIMIT) targets = targets.slice(0, LIMIT);
   console.log(`需要生成：${targets.length} 只\n`);
 

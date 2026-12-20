@@ -18,18 +18,13 @@ import { init as initAuth, onAuthChange, signOut, getSession, authedFetch } from
 import { api } from "./api.js";
 import { readFundsCache, writeFundsCache } from "./fundsCache.js";
 import { track, trackPageViewOnce, trackSearch } from "./track.js";
+import { purchaseMode, searchFunds } from "./fundDisplay.js";
 import { sortFundList } from "./sortFunds.js";
 
 const ACCENT = "#3480F4";
 
-// 真实接口字段 → 原型组件期望字段（旧业务口径：purchaseStatus = 开放/限购/暂停/null）
 function normalizeFund(f) {
-  // 场内 ETF / 封闭期基金不能向基金公司申购，之前一律显示成"可申购"
-  const status =
-    f.purchaseStatus === "限购" ? "limit" :
-    f.purchaseStatus === "暂停" ? "stop" :
-    f.purchaseStatus === "场内交易" ? "exchange" :
-    f.purchaseStatus === "封闭" ? "closed" : "open";
+  const status = purchaseMode(f.purchaseStatus);
   const hasReturn1y = typeof f.return1y === "number";
   const hasReturn3m = typeof f.return3m === "number";
   const hasReturn3y = typeof f.return3y === "number";
@@ -40,6 +35,7 @@ function normalizeFund(f) {
   const hasDrawdown = typeof f.maxDrawdown1y === "number";
   return {
     ...f,
+    altShares: f.altShares?.map(normalizeFund),
     status,
     limitYuan: f.purchaseLimitYuan ?? null,
     manager: f.managerNames || "—",
@@ -202,6 +198,10 @@ function App() {
     }
   }, [favs]);
 
+  const byCode = useMemo(() => new Map(
+    allFunds.flatMap((f) => [f, ...(f.altShares || [])]).map((f) => [f.code, f])
+  ), [allFunds]);
+
   const handleOpenFund = useCallback((fund) => {
     setOpenFund((cur) => (cur?.code === fund?.code ? null : fund));
   }, []);
@@ -209,7 +209,7 @@ function App() {
   const openFundByCode = useCallback((f) => {
     const code = typeof f === "string" ? f : f?.code;
     if (!code) return;
-    const fromList = allFunds.find((x) => x.code === code);
+    const fromList = byCode.get(code);
     setOpenFund((cur) => {
       if (cur?.code === code) return null;
       if (fromList) return fromList;
@@ -218,10 +218,10 @@ function App() {
         region: "", theme: "", role: "", risk: "",
         manager: "—", rating: 0, sharpe: 0, aum: 0, drawdown: 0,
         return3m: 0, return1y: 0, returnYtd: 0,
-        status: "open", limitYuan: null, sparkSeed: parseInt(code, 10) || 1,
+        status: "unknown", limitYuan: null, sparkSeed: parseInt(code, 10) || 1,
       };
     });
-  }, [allFunds]);
+  }, [byCode]);
 
   const boards = useMemo(() => computeBoards(allFunds), [allFunds]);
   const toggleTheme = useCallback((th) => {
@@ -230,13 +230,9 @@ function App() {
 
   // 筛选 + 排序：700+ 只基金，只在相关输入变化时重算（之前每次 render 都全量 filter/sort，输入框每敲一个字就卡一下）
   const funds = useMemo(() => {
-    let list = allFunds;
-    if (q.trim()) {
-      const k = q.trim().toLowerCase();
-      list = list.filter((f) =>
-        `${f.code} ${f.name} ${f.theme} ${f.region} ${f.manager}`.toLowerCase().includes(k)
-      );
-    }
+    let list = favOnly
+      ? searchFunds([...byCode.values()].filter((f) => favs.has(f.code)), q, false)
+      : searchFunds(allFunds, q);
     if (activeChips.size) {
       const chips = QUICK_CHIPS.filter((c) => activeChips.has(c.id));
       const matchChip = (chip, f) =>
@@ -245,7 +241,7 @@ function App() {
         (chip.role    ? f.role === chip.role       : true) &&
         (chip.rating  ? f.rating === chip.rating   : true) &&
         (chip.status  ? f.status === chip.status   : true) &&
-        (chip.keyword ? f.name.includes(chip.keyword) : true);
+        (chip.keyword ? chip.keyword.test(f.name) : true);
       // 主题类标签之间取并集，条件类标签逐个取交集
       const unionChips = chips.filter((c) => c.kind === "union");
       const andChips = chips.filter((c) => c.kind === "and");
@@ -253,9 +249,8 @@ function App() {
       for (const c of andChips) list = list.filter((f) => matchChip(c, f));
     }
     if (themeSel) list = list.filter((f) => f.theme === themeSel);
-    if (favOnly) list = list.filter((f) => favs.has(f.code));
     return sortFundList(list, sort, sortDir); // 停更 / 数据不足的基金任何排序都沉底
-  }, [allFunds, q, activeChips, themeSel, favOnly, favs, sort, sortDir]);
+  }, [allFunds, byCode, q, activeChips, themeSel, favOnly, favs, sort, sortDir]);
 
   return (
     <>
@@ -346,7 +341,7 @@ function App() {
       </main>
 
       <FundDrawer
-        fund={openFund}
+        fund={byCode.get(openFund?.code) || openFund}
         onClose={() => setOpenFund(null)}
         isFav={openFund ? favs.has(openFund.code) : false}
         onFav={() => openFund && toggleFav(openFund.code)}

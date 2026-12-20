@@ -79,3 +79,50 @@ test("刷新脚本：超过空闲超时则失败退出（退出码 1）", async 
     srv.close();
   }
 });
+
+test("定时刷新只补缺失短评，优先主卡，遵守上限且冷却时不调用模型", async () => {
+  const writes = [];
+  let calls = 0;
+  let skip = false;
+  const { srv, base } = await mock(async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (req.url.startsWith("/api/funds?")) {
+      res.end(JSON.stringify({ total: 3, refreshSkipped: skip ? "cooldown" : null, funds: [
+        { code: "000001", name: "已有", aiSummary: "保留原文", altShares: [{ code: "000004", name: "折叠" }] },
+        { code: "000002", name: "缺失", aiSummary: null },
+        { code: "000003", name: "空白", aiSummary: "  " },
+      ] }));
+    } else if (req.url === "/chat/completions") {
+      calls++;
+      res.end(JSON.stringify({ choices: [{ message: { content: "模拟短评" } }] }));
+    } else if (req.url.startsWith("/rest/v1/fund_ai_summary") && req.method === "POST") {
+      let text = "";
+      for await (const chunk of req) text += chunk;
+      writes.push(JSON.parse(text));
+      res.end("[]");
+    } else {
+      res.writeHead(404);
+      res.end("{}");
+    }
+  });
+  const env = {
+    APP_BASE_URL: base, SUPABASE_URL: base, SUPABASE_SECRET_KEY: "test",
+    TOKEN_PLAN_API_KEY: "", FALLBACK_DASHSCOPE_API_KEY: "",
+    DASHSCOPE_BASE_URL: base, DASHSCOPE_API_KEY: "test", DASHSCOPE_CHAT_MODELS: "test",
+  };
+  try {
+    for (const limit of [0, 1, 3]) {
+      const r = await runScript({ ...env, AI_REFRESH_LIMIT: String(limit) });
+      assert.equal(r.code, 0, r.err);
+      assert.equal(calls, limit === 3 ? 4 : limit);
+    }
+    skip = true;
+    const r = await runScript({ ...env, AI_REFRESH_LIMIT: "10" });
+    assert.equal(r.code, 0, r.err);
+    assert.equal(calls, 4);
+    assert.deepEqual(writes.map((v) => v.code), ["000002", "000002", "000003", "000004"]);
+    assert.ok(writes.every((v) => v.summary === "模拟短评"));
+  } finally {
+    srv.close();
+  }
+});

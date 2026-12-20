@@ -57,3 +57,29 @@ if (data.refreshSkipped) {
 } else {
   console.log(`刷新完成：${data.total} 只基金，页面展示更新时间 ${data.fetchedAtText || "--"}，用时 ${elapsed}s`);
 }
+
+// 限定在定时刷新成功后补短评，浏览页面不触发模型请求。优先补主卡，其次补其它份额。
+const limit = Number(process.env.AI_REFRESH_LIMIT ?? 10);
+if (!data.refreshSkipped && process.env.DASHSCOPE_API_KEY && Number.isSafeInteger(limit) && limit > 0 && data.funds?.length) {
+  const all = [...data.funds, ...data.funds.flatMap((f) => f.altShares || [])];
+  const missing = all.filter((f) => f.code && !f.aiSummary?.trim());
+  if (missing.length) {
+    const { generateWithRetry } = await import("../lib/ai.mjs");
+    const { saveAiSummary } = await import("../lib/store.mjs");
+    let filled = 0;
+    let failed = 0;
+    for (const fund of missing.slice(0, limit)) {
+      try {
+        const { summary, model } = await generateWithRetry(fund);
+        await saveAiSummary(fund.code, summary, model);
+        filled++;
+      } catch (err) {
+        failed++;
+        console.warn(`短评补缺失败 ${fund.code}：${err.message}`);
+        // 平台不可用时避免继续向所有模型发起请求。
+        if (failed >= 2) break;
+      }
+    }
+    console.log(`短评补缺：缺失 ${missing.length}，本次成功 ${filled}，失败 ${failed}，剩余 ${missing.length - filled}`);
+  }
+}

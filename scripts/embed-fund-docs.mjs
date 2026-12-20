@@ -1,3 +1,4 @@
+import { holdingsText } from "../lib/holdings.mjs";
 // 把 fund_details 与 fund_ai_summary 切块并写入 fund_doc_chunks。
 // 用法：npm run data:embed
 // 选项：FORCE=1（重写）、EMBED_BATCH=8（embedding 单次输入条数）、EMBED_DELAY_MS=200
@@ -24,21 +25,6 @@ function chunkText(source, code, raw) {
     idx++;
   }
   return chunks;
-}
-
-function buildHoldingsText(holdings, reportDate) {
-  if (!Array.isArray(holdings) || !holdings.length) return "";
-  const items = holdings
-    .filter((h) => h && h.stockName)
-    .sort((a, b) => (a.rank || 99) - (b.rank || 99))
-    .map((h) => {
-      const ratio = h.ratio !== null && h.ratio !== undefined ? `${h.ratio}%` : "";
-      const codePart = h.stockCode ? `（${h.stockCode}）` : "";
-      return `${h.stockName}${codePart} ${ratio}`.trim();
-    });
-  if (!items.length) return "";
-  const datePrefix = reportDate ? `截至 ${reportDate}` : "持仓截止日期未知";
-  return `${datePrefix}，前十大重仓股：${items.join("、")}。`;
 }
 
 async function loadAllDetails() {
@@ -128,7 +114,7 @@ async function flushBatch(rows) {
     allChunks.push(...chunkText("f10_goal", d.code, d.goal));
     allChunks.push(...chunkText("f10_scope", d.code, d.scope));
     allChunks.push(...chunkText("f10_benchmark", d.code, d.benchmark));
-    allChunks.push(...chunkText("holdings", d.code, buildHoldingsText(d.holdings_json, d.holdings_report_date)));
+    allChunks.push(...chunkText("holdings", d.code, holdingsText(d.holdings_json, d.holdings_report_date)));
   }
   for (const a of ais) {
     allChunks.push(...chunkText("ai_summary", a.code, a.summary));

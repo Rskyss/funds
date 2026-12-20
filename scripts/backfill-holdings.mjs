@@ -1,10 +1,11 @@
+import { validHoldings } from "../lib/holdings.mjs";
 // 批量回填持仓明细 + 资产配置（写入 fund_details.holdings_json / holdings_report_date / asset_allocation_json）。
 // 用法：
 //   npm run data:holdings
 //   FORCE=1 npm run data:holdings                          重抓所有（含已抓过的）
 //   HOLD_CONCURRENCY=4 HOLD_DELAY_MS=250 npm run data:holdings
 
-import { fetchFundHoldings, fetchAssetAllocation } from "../lib/eastmoney.mjs";
+import { fetchFundHoldings, fetchAssetAllocation, withRetry } from "../lib/eastmoney.mjs";
 import { getAllFunds, getFundDetail, saveFundHoldingsCache } from "../lib/store.mjs";
 
 const CONCURRENCY = Number(process.env.HOLD_CONCURRENCY || 4);
@@ -18,14 +19,18 @@ async function sleep(ms) {
 async function processOne(code) {
   if (!FORCE) {
     const existing = await getFundDetail(code).catch(() => null);
-    if (existing && existing.holdings_fetched_at) {
+    if (existing?.holdings_fetched_at && validHoldings(existing.holdings_json) &&
+        (!existing.holdings_json.length || existing.holdings_report_date)) {
       return { code, status: "skip" };
     }
   }
   try {
     const [holdings, alloc] = await Promise.all([
-      fetchFundHoldings(code),
-      fetchAssetAllocation(code).catch(() => []),
+      withRetry(() => fetchFundHoldings(code)),
+      withRetry(() => fetchAssetAllocation(code)).catch(async () => {
+        console.warn(`资产配置抓取失败，保留原配置 ${code}`);
+        return (await getFundDetail(code))?.asset_allocation_json || [];
+      }),
     ]);
     await saveFundHoldingsCache(code, holdings, alloc || []);
     if (!holdings.holdings || !holdings.holdings.length) return { code, status: "empty" };
@@ -47,6 +52,7 @@ async function runPool(items, worker) {
         if (idx >= items.length) return;
         const r = await worker(items[idx], idx);
         stats[r.status] = (stats[r.status] || 0) + 1;
+        if (r.status === "fail") console.error(`持仓回填失败 ${r.code} ${r.error}`);
         done++;
         if (done % 50 === 0 || done === items.length) {
           console.log(`  进度 ${done}/${items.length}  ok=${stats.ok} skip=${stats.skip} empty=${stats.empty} fail=${stats.fail}`);
@@ -66,5 +72,5 @@ async function runPool(items, worker) {
   const stats = await runPool(funds, (f) => processOne(f.code));
   console.log(`完成。用时 ${((Date.now() - start) / 1000).toFixed(1)}s`);
   console.log(`汇总：ok=${stats.ok} skip=${stats.skip || 0} empty=${stats.empty || 0} fail=${stats.fail || 0}`);
-  process.exit(stats.fail > funds.length * 0.3 ? 1 : 0);
+  process.exit(stats.fail > 0 ? 1 : 0);
 })();
