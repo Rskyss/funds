@@ -62,8 +62,7 @@ import { summarizeDataQuality, formatMissingLine } from "./lib/dataQuality.mjs";
 import { signInWithEmailPassword, translateAuthError } from "./lib/authSignIn.mjs";
 import { plan as planAgent } from "./lib/agent/planner.mjs";
 import { runPlan } from "./lib/agent/tools.mjs";
-import { synthesize, synthesizeStream, pickCards } from "./lib/agent/synth.mjs";
-import { returnFacts } from "./lib/agent/returnFacts.mjs";
+import { synthesize, synthesizeStream, pickCards, replyFacts } from "./lib/agent/synth.mjs";
 import { loadSession, saveSession, appendTurn, updateLast, randomUUID } from "./lib/agent/session.mjs";
 import { logChatTurn, rateLimit } from "./lib/agent/metrics.mjs";
 import { suggestionTemplates } from "./lib/agent/rules.mjs";
@@ -981,11 +980,11 @@ const server = createServer(async (req, res) => {
             needF10: planResult.needF10,
           });
 
-          // 指数资料和向量检索有时较慢，先把已查到的区间收益发给用户。
+          // 指数资料和向量检索有时较慢，先发已查到的区间收益和交易状态。
           let sentFacts;
           state = await runPlan(planResult, {
             onComparison: (partial) => {
-              sentFacts = returnFacts(userMessage, partial);
+              sentFacts = replyFacts(userMessage, partial);
               if (sentFacts) send("delta", { text: sentFacts.text + "\n\n" });
             },
           });

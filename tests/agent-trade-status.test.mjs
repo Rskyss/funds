@@ -1,8 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { plan } from "../lib/agent/planner.mjs";
-import { pickCards, synthesize, synthesizeStream } from "../lib/agent/synth.mjs";
-import { returnFacts } from "../lib/agent/returnFacts.mjs";
+import { pickCards, replyFacts, synthesize, synthesizeStream } from "../lib/agent/synth.mjs";
 
 const creds = { apiKey: "test-only", model: "qwen3.7-plus" };
 const funds = [
@@ -26,7 +25,9 @@ function mockText(t, content) {
 
 test("线上原例：收益已提前发送，模型混写申赎时保留指数并逐只标明真实状态", async (t) => {
   mockText(t, original);
-  const sentFacts = returnFacts(user, state);
+  const sentFacts = replyFacts(user, state);
+  assert.match(sentFacts.text, /270042 近1年 \+4.17%/);
+  assert.match(sentFacts.text, /050025 暂停申购，开放赎回/);
   const chunks = [sentFacts.text + "\n\n"];
   const result = await synthesizeStream({ user, state, creds, sentFacts, onDelta: (d) => chunks.push(d) });
   const json = await synthesize({ user, state, creds });
@@ -130,4 +131,26 @@ test("混合问题、费率和含糊指代不走纯状态查询", async (t) => {
     assert.ok(!p.statusOnly);
   }
   assert.equal(calls.mock.callCount(), 4);
+});
+
+test("v1.8.3 线上回放：限购不能被补充解释成只能持有或卖出", async (t) => {
+  const content = "・270042 跟踪纳斯达克100指数\n・050025 跟踪标普500指数\n\n科技股波动大，270042 近一年回撤超两成；只能持有或卖出。";
+  mockText(t, content);
+  const chunks = [];
+  const args = { user, state, creds };
+  const result = await synthesizeStream({ ...args, onDelta: (d) => chunks.push(d) });
+  assert.equal(result.reply, (await synthesize(args)).reply);
+  assert.equal(chunks.join(""), result.reply);
+  assert.doesNotMatch(result.reply, /只能持有|卖出|；$/);
+  assert.match(result.reply, /270042 限购（5元\/日），开放赎回/);
+  assert.match(result.reply, /标普500指数/);
+  assert.match(result.reply, /回撤超两成/);
+});
+
+test("交易限制的口语变体不出现在正文，保留费用和其他风险", async (t) => {
+  const source = "目前只出不进。仅可卖出。不能再加仓。只能继续持有。申购费率按渠道确认。注意汇率波动。";
+  mockText(t, source);
+  const result = await synthesize({ user, state, creds });
+  assert.doesNotMatch(result.reply, /只出不进|仅可卖出|不能再加仓|只能继续持有/);
+  assert.match(result.reply, /申购费率按渠道确认。注意汇率波动。/);
 });
