@@ -63,6 +63,7 @@ import { signInWithEmailPassword, translateAuthError } from "./lib/authSignIn.mj
 import { plan as planAgent } from "./lib/agent/planner.mjs";
 import { runPlan } from "./lib/agent/tools.mjs";
 import { synthesize, synthesizeStream, pickCards } from "./lib/agent/synth.mjs";
+import { returnFacts } from "./lib/agent/returnFacts.mjs";
 import { loadSession, saveSession, appendTurn, updateLast, randomUUID } from "./lib/agent/session.mjs";
 import { logChatTurn, rateLimit } from "./lib/agent/metrics.mjs";
 import { suggestionTemplates } from "./lib/agent/rules.mjs";
@@ -73,9 +74,7 @@ import { fillMissingForAll } from "./lib/mergeMetrics.mjs";
 import { buildPurchaseGuide } from "./lib/purchaseGuide.mjs";
 
 // 读取登录用户的聊天凭证（apiKey + 投问模型）；未配置/解密失败返回 null。
-async function loadChatCreds(userId) {
-  if (!userId) return null;
-  const p = await getUserProfile(userId).catch(() => null);
+function chatCredsFromProfile(p) {
   if (!p?.ai_api_key_cipher || !p?.ai_chat_model) return null;
   try { return { apiKey: decryptSecret(p.ai_api_key_cipher), model: p.ai_chat_model }; }
   catch { return null; }
@@ -919,7 +918,10 @@ const server = createServer(async (req, res) => {
         json(res, 400, { error: `问题太长了，请控制在 ${MAX_CHAT_MESSAGE_CHARS} 字以内` });
         return;
       }
-      const session = await loadSession(isUuid(body.sessionId) ? body.sessionId : null);
+      const [session, userProfile] = await Promise.all([
+        loadSession(isUuid(body.sessionId) ? body.sessionId : null),
+        userId ? getUserProfile(userId).catch(() => null) : null,
+      ]);
       // 会话归属：别人的会话不能续写（/api/chat/history 早有这条校验，这里之前漏了）
       if (!session.isNew && session.userId && session.userId !== userId) {
         json(res, 403, { error: "无权访问该会话" });
@@ -927,8 +929,7 @@ const server = createServer(async (req, res) => {
       }
       const sessionId = session.sessionId || randomUUID();
       const history = Array.isArray(session.state.messages) ? session.state.messages : [];
-      const userProfile = userId ? await getUserProfile(userId).catch(() => null) : null;
-      const chatCreds = await loadChatCreds(userId);
+      const chatCreds = chatCredsFromProfile(userProfile);
       if (!chatCreds) {
         if (wantStream) {
           res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", connection: "keep-alive", "x-accel-buffering": "no" });
@@ -980,12 +981,20 @@ const server = createServer(async (req, res) => {
             needF10: planResult.needF10,
           });
 
-          state = await runPlan(planResult);
+          // 指数资料和向量检索有时较慢，先把已查到的区间收益发给用户。
+          let sentFacts;
+          state = await runPlan(planResult, {
+            onComparison: (partial) => {
+              sentFacts = returnFacts(userMessage, partial);
+              if (sentFacts) send("delta", { text: sentFacts.text + "\n\n" });
+            },
+          });
           send("tools", state.trace || []);
           send("cards", pickCards(state));
           send("sources", state.sources || []);
 
           synth = await synthesizeStream({
+            sentFacts,
             user: userMessage,
             history,
             state,
@@ -994,13 +1003,6 @@ const server = createServer(async (req, res) => {
             onReasoningDelta: (delta) => send("thinking", { text: delta }),
             creds: chatCreds,
           });
-          if (!synth.ok) {
-            const fallback = synth.error?.includes("AllocationQuota.FreeTierOnly")
-              ? "服务这边的高阶模型免费额度已经用完，需要开启百炼付费调用或切回普通模型后再试。"
-              : "服务这边的模型暂时有点忙，先稍后再问一次吧。也可以换种说法重新提问。";
-            send("delta", { text: fallback });
-            synth = { ok: false, model: synth.model, reply: fallback, error: synth.error };
-          }
           send("final", { reply: synth.reply, ok: synth.ok, model: synth.model });
 
           appendTurn(session.state, "user", userMessage);
@@ -1059,16 +1061,7 @@ const server = createServer(async (req, res) => {
       });
 
       const state = await runPlan(planResult);
-      let synth = await synthesize({ user: userMessage, history, state, profile: userProfile, creds: chatCreds });
-      if (!synth.ok) {
-        synth = {
-          ...synth,
-          reply: synth.error?.includes("AllocationQuota.FreeTierOnly")
-            ? "服务这边的高阶模型免费额度已经用完，需要开启百炼付费调用或切回普通模型后再试。"
-            : "服务这边的模型暂时有点忙，先稍后再问一次吧。也可以换种说法重新提问。",
-        };
-      }
-
+      const synth = await synthesize({ user: userMessage, history, state, profile: userProfile, creds: chatCreds });
       appendTurn(session.state, "user", userMessage);
       appendTurn(session.state, "assistant", synth.reply, {
         cards: pickCards(state),

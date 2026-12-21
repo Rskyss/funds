@@ -45,7 +45,7 @@ flowchart TB
     EM["东方财富 eastmoney.mjs<br/>刷新基金池 · F10 · 经理档案"]
   end
 
-  ChatUI -->|"SSE: session → plan → tools → cards → sources → delta → done"| Entry
+  ChatUI -->|"SSE: session → plan → 可选收益 delta → tools → cards → sources → delta → final → done"| Entry
   Synth -->|"逐字推送 delta"| ChatUI
   AppUI -->|"/api/funds · /api/fund/:code"| Entry
 
@@ -163,6 +163,10 @@ sequenceDiagram
   S-->>C: SSE plan
   S->>T: runPlan
   T->>DB: filter / RAG / F10 / 基金行
+  opt 对比已查到区间收益且还要读取 F10
+    T-->>S: 基金行
+    S-->>C: SSE delta（先展示收益）
+  end
   opt event 或 mixed 且已配 key
     T->>T: webSearchEvent → Tavily
   end
@@ -170,9 +174,13 @@ sequenceDiagram
   S-->>C: SSE tools / cards / sources
   S->>Y: synthesizeStream
   Y-->>C: SSE delta（逐字）
-  S-->>C: SSE final / done
-  S->>DB: saveSession + chat_logs
+  S-->>C: SSE final
+  S->>DB: saveSession
+  S-->>C: SSE done
+  S->>DB: chat_logs
 ```
+
+明确点名的对比和可确定对象的两只基金追问可在本地生成计划。筛选和对比涉及区间收益时，`lib/agent/returnFacts.mjs` 从工具结果生成正文，停更及缺值单独标记。明确仅要求列出代码和单一周期收益率时，直接返回结果，模型名可为空。其余问题由模型补充，已发送的收益清单保留在最终回复和历史记录中。
 
 ## 组件职责
 
